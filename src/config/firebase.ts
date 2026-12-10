@@ -14,8 +14,7 @@ const { getReactNativePersistence } = require('firebase/auth') as {
 };
 
 export const firebaseConfig = {
-  // Use the Firebase API key supplied by the user as the web config value
-  apiKey: process.env.FIREBASE_API_KEY || 'AIzaSyA_USER_KEY_PLACEHOLDER',
+  apiKey: 'AIzaSyAVbUewae_UH1Nm5srCXBP9QIjWZQKLOJA',
   authDomain: 'hospital-bf28e.firebaseapp.com',
   projectId: 'hospital-bf28e',
   storageBucket: 'hospital-bf28e.firebasestorage.app',

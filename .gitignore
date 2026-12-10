@@ -12,3 +12,4 @@ android/app/build/
 android/app/.cxx/
 android/local.properties
 android/app/debug.keystore
+android/app/delivery-release.keystore

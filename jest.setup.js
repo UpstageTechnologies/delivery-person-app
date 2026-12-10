@@ -98,8 +98,9 @@ jest.mock('firebase/auth', () => ({
     user: { uid: `mock_uid_${email.replace(/[^a-zA-Z0-9]/g, '_')}` },
   })),
   signInWithEmailAndPassword: jest.fn(async (_auth, email) => ({
-    user: { uid: `mock_uid_${email.replace(/[^a-zA-Z0-9]/g, '_')}`, email },
+    user: { uid: `mock_uid_${email.replace(/[^a-zA-Z0-9]/g, '_')}`, email, getIdToken: async () => 'mock-token' },
   })),
+  onAuthStateChanged: jest.fn(() => () => {}),
   sendPasswordResetEmail: jest.fn(async () => {}),
   signOut: jest.fn(async () => {}),
   getReactNativePersistence: jest.fn(() => ({})),
@@ -107,9 +108,14 @@ jest.mock('firebase/auth', () => ({
 
 jest.mock('firebase/firestore', () => ({
   getFirestore: jest.fn(() => ({})),
+  collection: jest.fn((_db, ...paths) => paths.join('/')),
   doc: jest.fn((_db, ...paths) => paths.join('/')),
+  query: jest.fn((...args) => args),
+  where: jest.fn((...args) => args),
+  onSnapshot: jest.fn(() => () => {}),
   setDoc: jest.fn(async () => {}),
   updateDoc: jest.fn(async () => {}),
+  getDocs: jest.fn(async () => ({ docs: [], empty: true })),
   getDoc: jest.fn(async (path) => ({
     exists: () => true,
     data: () => ({

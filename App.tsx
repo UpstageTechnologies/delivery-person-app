@@ -1,8 +1,8 @@
 import React from 'react';
 import { View, StyleSheet, StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AttendanceAuthProvider } from './src/context/AttendanceAuthContext';
-import { AttendanceNavigator } from './src/navigation/AttendanceNavigator';
+import { DeliveryAuthProvider } from './src/context/DeliveryAuthContext';
+import { RootNavigator } from './src/navigation/RootNavigator';
 import { colors } from './src/theme/colors';
 
 function App(): React.JSX.Element {
@@ -10,9 +10,9 @@ function App(): React.JSX.Element {
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
       <View style={styles.container}>
-        <AttendanceAuthProvider>
-          <AttendanceNavigator />
-        </AttendanceAuthProvider>
+        <DeliveryAuthProvider>
+          <RootNavigator />
+        </DeliveryAuthProvider>
       </View>
     </SafeAreaProvider>
   );

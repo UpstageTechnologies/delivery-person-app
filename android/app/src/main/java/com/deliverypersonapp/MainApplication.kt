@@ -1,4 +1,4 @@
-package com.attendanceapp
+package com.deliverypersonapp
 
 import android.app.Application
 import com.facebook.react.PackageList
@@ -32,6 +32,10 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    if (BuildConfig.DEBUG) {
+      val prefs = getSharedPreferences("${packageName}_preferences", MODE_PRIVATE)
+      prefs.edit().putString("debug_http_host", "localhost:8083").apply()
+    }
     loadReactNative(this)
   }
 }

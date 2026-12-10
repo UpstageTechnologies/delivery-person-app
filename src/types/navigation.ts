@@ -1,5 +1,10 @@
-export type AttendanceStackParamList = {
+import { HospitalDelivery } from './delivery';
+
+export type RootStackParamList = {
   Login: undefined;
-  Home: undefined;
-  AttendanceHistory: undefined;
+  Dashboard: undefined;
+  DeliveryDetail: {
+    deliveryId: string;
+    delivery?: HospitalDelivery;
+  };
 };

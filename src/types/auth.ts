@@ -1,28 +1,39 @@
-export type UserRole = 'Doctor' | 'Staff' | 'Admin' | 'Owner';
+import { HospitalEmployeeProfile } from './delivery';
 
-export interface AuthenticatedStaff {
-  authUid: string;
+export interface UserProfileDoc {
+  uid: string;
+  name: string;
   email: string;
+  loginId?: string;
+  syntheticEmail?: string;
   hospitalId: string;
-  employeeId: string;
-  employeeCode: string;
-  fullName: string;
-  role: UserRole;
-  designation: string;
-  departmentId: string;
-  departmentName: string;
-  shift: string;
-  weeklyOff: string;
-  accountStatus: 'ACTIVE' | 'DEACTIVATED';
-  attendanceAuthorized: boolean;
-  faceEnrolled: boolean;
-  enrolledEmbeddingHashed?: string;
+  role: string;
+  status: 'active' | 'pending_approval' | 'rejected' | 'suspended' | 'inactive';
+  employeeId?: string;
   createdAt?: string;
   updatedAt?: string;
 }
 
-export interface AttendanceAuthState {
-  user: AuthenticatedStaff | null;
+export interface HospitalInfo {
+  hospitalId: string;
+  hospitalName: string;
+  code: string;
+  address?: string;
+  city?: string;
+  phone?: string;
+  email?: string;
+}
+
+export interface DeliveryAuthUser extends HospitalEmployeeProfile {
+  uid: string;
+  token?: string;
+  userProfile?: UserProfileDoc;
+}
+
+export interface AuthState {
+  user: DeliveryAuthUser | null;
+  hospital: HospitalInfo | null;
+  token: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
