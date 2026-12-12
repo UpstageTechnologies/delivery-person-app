@@ -3,23 +3,24 @@ import {
   initializeAuth,
   Auth,
   getAuth,
+  signInAnonymously,
 } from 'firebase/auth';
 import { getFirestore, Firestore } from 'firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // In React Native Metro bundler, getReactNativePersistence is provided by firebase/auth react-native entry
-declare const process: any;
 const { getReactNativePersistence } = require('firebase/auth') as {
   getReactNativePersistence?: (storage: any) => any;
 };
 
+// Connected to the same Firebase project (`scaner-billing`) as Kadai-webApp & Upstagekadai POS
 export const firebaseConfig = {
-  apiKey: 'AIzaSyAVbUewae_UH1Nm5srCXBP9QIjWZQKLOJA',
-  authDomain: 'hospital-bf28e.firebaseapp.com',
-  projectId: 'hospital-bf28e',
-  storageBucket: 'hospital-bf28e.firebasestorage.app',
-  messagingSenderId: '279046839743',
-  appId: '1:279046839743:web:436bfc0221c8354c1a550a',
+  apiKey: 'AIzaSyCa0MF38J0Zyjjn26mhFEqifzHKOM2r3lI',
+  authDomain: 'scaner-billing.firebaseapp.com',
+  projectId: 'scaner-billing',
+  storageBucket: 'scaner-billing.firebasestorage.app',
+  messagingSenderId: '207862672282',
+  appId: '1:207862672282:web:a1465f24b5c14e3a1ae823',
 };
 
 let app: FirebaseApp;
@@ -51,6 +52,17 @@ export function getFirebaseAuth(): Auth {
     }
   }
   return auth;
+}
+
+export async function ensureFirebaseAuthSession(): Promise<void> {
+  try {
+    const authInstance = getFirebaseAuth();
+    if (!authInstance.currentUser && typeof signInAnonymously === 'function') {
+      await signInAnonymously(authInstance);
+    }
+  } catch {
+    // Non-blocking if Anonymous Auth is disabled in Firebase Console
+  }
 }
 
 export function getFirebaseFirestore(): Firestore {

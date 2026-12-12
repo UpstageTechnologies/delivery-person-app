@@ -76,11 +76,18 @@ export const ConfirmDeliveryModal: React.FC<Props> = ({
 
           <View style={styles.content}>
             <Text style={styles.itemName}>
-              {delivery.packageDescription || 'Hospital Medical Delivery'}
+              {delivery.packageDescription || 'Online Store Delivery'}
             </Text>
             <Text style={styles.itemDest} numberOfLines={2}>
               Destination: {delivery.deliveryAddress}
             </Text>
+            {String(delivery.paymentMode || 'COD').toUpperCase() === 'COD' && Number(delivery.totalAmount || 0) > 0 && (
+              <View style={styles.codAlert}>
+                <Text style={styles.codAlertText}>
+                  💵 Collect ₹{Number(delivery.totalAmount || 0).toFixed(2)} Cash (COD) from Customer
+                </Text>
+              </View>
+            )}
 
             <View style={styles.divider} />
 
@@ -200,6 +207,20 @@ const styles = StyleSheet.create({
     color: '#64748B',
     marginTop: 3,
     lineHeight: 17,
+  },
+  codAlert: {
+    marginTop: 10,
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  codAlertText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#B45309',
   },
   divider: {
     height: 1,

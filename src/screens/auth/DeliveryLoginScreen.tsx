@@ -44,27 +44,23 @@ export const DeliveryLoginScreen: React.FC = () => {
   const [resetLoading, setResetLoading] = useState(false);
 
   const handleLogin = async () => {
-    const cleanId = normalizeLoginId(userId);
-    if (!cleanId || !password) return;
-    await login(cleanId, password);
+    const cleanInput = userId.trim();
+    if (!cleanInput || !password) return;
+    await login(cleanInput, password);
   };
 
   const handleResetPassword = async () => {
     if (!resetInput.trim()) {
-      Alert.alert('Required', 'Please enter your registered work email address.');
+      Alert.alert('Required', 'Please enter your Staff ID or registered mobile number.');
       return;
     }
     setResetLoading(true);
     try {
       await resetPassword(resetInput.trim());
-      Alert.alert(
-        'Reset Email Sent',
-        'If an account exists for that email, a password reset link has been sent.'
-      );
       setShowForgotModal(false);
       setResetInput('');
     } catch (err: any) {
-      Alert.alert('Reset Failed', err?.message || 'Unable to send password reset email.');
+      Alert.alert('Password Reset Info', err?.message || 'Ask your Store Owner to reset your password in Staff Management.');
     } finally {
       setResetLoading(false);
     }
@@ -84,30 +80,30 @@ export const DeliveryLoginScreen: React.FC = () => {
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        {/* Brand Header (Matches Website StaffLoginPage.tsx) */}
+        {/* Brand Header */}
         <View style={styles.brandHeader}>
           <View style={styles.brandIconWrap}>
             <Truck size={32} color="#0F172A" />
           </View>
           <View style={styles.brandTitleRow}>
-            <Text style={styles.brandTitle}>UPSTAGE HOSPITAL</Text>
+            <Text style={styles.brandTitle}>KADAI DELIVERY</Text>
             <View style={styles.portalBadge}>
-              <Text style={styles.portalBadgeText}>DELIVERY PORTAL</Text>
+              <Text style={styles.portalBadgeText}>PARTNER APP</Text>
             </View>
           </View>
           <Text style={styles.brandSubtitle}>
-            Hospital Delivery Partner Authentication & Live Fulfillment Sync
+            Live Store &amp; Online Order Dispatch • Pickup &amp; Customer Drop Navigation
           </Text>
         </View>
 
-        {/* White Login Card (Matches Website StaffLoginPage Card) */}
+        {/* White Login Card */}
         <View style={styles.loginCard}>
           <View style={styles.cardHeader}>
-            <Text style={styles.cardTitle}>Delivery Staff Sign In</Text>
+            <Text style={styles.cardTitle}>Delivery Partner Sign In</Text>
             <Text style={styles.cardSubtitle}>
-              Sign in with your assigned Employee Login ID (e.g.{' '}
-              <Text style={styles.codeInline}>UPH@2026DP001</Text> or{' '}
-              <Text style={styles.codeInline}>RIO@2026DP001</Text>)
+              Sign in with your Store Staff ID (e.g.{' '}
+              <Text style={styles.codeInline}>DEL-101</Text> or{' '}
+              <Text style={styles.codeInline}>2026DEL001</Text>) or registered Mobile Number
             </Text>
           </View>
 
@@ -119,26 +115,26 @@ export const DeliveryLoginScreen: React.FC = () => {
           ) : null}
 
           <View style={styles.form}>
-            {/* Employee User ID */}
-            <Text style={styles.label}>Employee User ID *</Text>
+            {/* Delivery Staff ID or Phone */}
+            <Text style={styles.label}>Delivery Staff ID or Mobile *</Text>
             <View style={styles.inputWrap}>
               <User size={16} color="#94A3B8" style={styles.inputIcon} />
               <TextInput
                 style={styles.inputMono}
-                placeholder="e.g. UPH@2026DP001 or work email"
+                placeholder="e.g. DEL-101 or 9876543210"
                 placeholderTextColor="#94A3B8"
                 value={userId}
                 onChangeText={(txt) => {
                   setUserId(txt);
                   if (error) clearError();
                 }}
-                autoCapitalize="characters"
+                autoCapitalize="none"
                 autoCorrect={false}
                 returnKeyType="next"
               />
             </View>
             <Text style={styles.helperText}>
-              Case-insensitive. Created in Hospital Website Employee Management.
+              Created in Kadai Web / Mobile POS Staff Management or auto-registered on dispatch.
             </Text>
 
             {/* Password */}
@@ -206,7 +202,7 @@ export const DeliveryLoginScreen: React.FC = () => {
         <View style={styles.footer}>
           <ShieldCheck size={16} color="#34D399" />
           <Text style={styles.footerText}>
-            Multi-Tenant Isolated Authentication & Real-Time Hospital Sync
+            Real-Time Website &amp; POS Order Dispatch Sync
           </Text>
         </View>
       </ScrollView>
@@ -227,15 +223,14 @@ export const DeliveryLoginScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
             <Text style={styles.modalDesc}>
-              Enter your registered work email address to receive a password reset link, or ask your Hospital Admin to reset your temporary password.
+              Delivery Staff passwords are managed by your Store Owner in Kadai Web / Mobile POS under Staff Management.
             </Text>
             <TextInput
               style={styles.modalInput}
-              placeholder="employee@hospital.org"
+              placeholder="Staff ID or Mobile Number"
               placeholderTextColor="#94A3B8"
               value={resetInput}
               onChangeText={setResetInput}
-              keyboardType="email-address"
               autoCapitalize="none"
             />
             <TouchableOpacity
@@ -246,7 +241,7 @@ export const DeliveryLoginScreen: React.FC = () => {
               {resetLoading ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
               ) : (
-                <Text style={styles.modalSubmitText}>Send Reset Link</Text>
+                <Text style={styles.modalSubmitText}>Okay, Got It</Text>
               )}
             </TouchableOpacity>
           </View>

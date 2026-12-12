@@ -1,159 +1,125 @@
-import { getDoc, updateDoc, setDoc } from 'firebase/firestore';
+import { getDoc, updateDoc, addDoc } from 'firebase/firestore';
 import {
   normalizeLoginId,
-  getSyntheticEmailForLoginId,
+  hashPasswordSync,
+  verifyPasswordSync,
   hasDeliveryPersonRole,
+  mapFirestoreDeliveryStatus,
   toValidDate,
 } from '../src/utils/employeeAuthUtils';
 import {
   HospitalDelivery,
-  HospitalEmployeeProfile,
   VALID_DELIVERY_TRANSITIONS,
 } from '../src/types/delivery';
-import { deliveryPersonFirestoreService } from '../src/services/deliveryPersonFirestoreService';
+import {
+  deliveryPersonFirestoreService,
+  normalizeDeliveryOrder,
+} from '../src/services/deliveryPersonFirestoreService';
 
-describe('Hospital Delivery Person App – Website Parity Tests', () => {
+describe('Kadai Delivery Person App – Web & Mobile POS Integration Tests', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it('should normalize employee Login ID and derive exact synthetic email matching Hospital Website', () => {
-    const normalized = normalizeLoginId(' uph@2026dp001 ');
-    expect(normalized).toBe('UPH@2026DP001');
-    const syntheticEmail = getSyntheticEmailForLoginId(normalized);
-    expect(syntheticEmail).toBe('uph.2026dp001@staff.upstagehospital.org');
+  it('should verify Kadai salted SHA-256 staff password hashes matching Kadai-webApp & Upstagekadai', () => {
+    expect(normalizeLoginId(' del-101 ')).toBe('DEL-101');
+    const hash = hashPasswordSync('579153');
+    expect(hash.startsWith('kadai_v1$')).toBe(true);
+    expect(verifyPasswordSync('579153', hash)).toBe(true);
+    expect(verifyPasswordSync('wrong', hash)).toBe(false);
+    expect(verifyPasswordSync('579153', null, '579153')).toBe(true);
   });
 
-  it('should validate delivery_person role from primaryRole, additionalRoles, or user profile', () => {
-    const primaryDp: Partial<HospitalEmployeeProfile> = {
-      primaryRole: 'delivery_person',
-      additionalRoles: [],
-      status: 'active',
-    };
-    const multiRoleDp: Partial<HospitalEmployeeProfile> = {
-      primaryRole: 'pharmacist',
-      additionalRoles: ['delivery_person'],
-      status: 'active',
-    };
-    const nurseOnly: Partial<HospitalEmployeeProfile> = {
-      primaryRole: 'nurse',
-      additionalRoles: [],
-      status: 'active',
-    };
-
-    expect(hasDeliveryPersonRole(null, primaryDp)).toBe(true);
-    expect(hasDeliveryPersonRole(null, multiRoleDp)).toBe(true);
-    expect(hasDeliveryPersonRole({ role: 'nurse' }, nurseOnly)).toBe(false);
+  it('should validate delivery role from Kadai POS staff records', () => {
+    expect(hasDeliveryPersonRole(null, { role: 'delivery' })).toBe(true);
+    expect(hasDeliveryPersonRole(null, { primaryRole: 'delivery_person' })).toBe(true);
+    expect(hasDeliveryPersonRole({ role: 'cashier' }, { primaryRole: 'cashier', additionalRoles: [] })).toBe(false);
   });
 
-  it('should enforce strict sequential website delivery status transitions', () => {
+  it('should map Firestore lowercase statuses to Swiggy/Zomato milestone states', () => {
+    expect(mapFirestoreDeliveryStatus('assigned')).toBe('Assigned');
+    expect(mapFirestoreDeliveryStatus('accepted')).toBe('Accepted');
+    expect(mapFirestoreDeliveryStatus('collected')).toBe('Collected');
+    expect(mapFirestoreDeliveryStatus('on_the_way')).toBe('On the Way');
+    expect(mapFirestoreDeliveryStatus('out_for_delivery')).toBe('On the Way');
+    expect(mapFirestoreDeliveryStatus('delivered')).toBe('Delivered');
+    expect(mapFirestoreDeliveryStatus('rejected')).toBe('Rejected');
+
     expect(VALID_DELIVERY_TRANSITIONS.Assigned).toEqual(['Accepted', 'Rejected']);
     expect(VALID_DELIVERY_TRANSITIONS.Accepted).toEqual(['Collected']);
     expect(VALID_DELIVERY_TRANSITIONS.Collected).toEqual(['On the Way']);
     expect(VALID_DELIVERY_TRANSITIONS['On the Way']).toEqual(['Delivered']);
-    expect(VALID_DELIVERY_TRANSITIONS.Delivered).toEqual([]);
-    expect(VALID_DELIVERY_TRANSITIONS.Rejected).toEqual([]);
   });
 
-  it('should isolate deliveries strictly by hospitalId and assigned deliveryPersonId', () => {
-    const deliveries: HospitalDelivery[] = [
-      {
-        id: 'del-101',
-        hospitalId: 'hosp-001',
-        deliveryId: 'DEL-2026-001',
-        deliveryPersonId: 'emp-del-01',
-        deliveryPersonName: 'Karan Verma',
-        deliveryPersonCode: 'EMP-905',
-        deliveryAddress: 'Flat 402, Lotus Greens, Sector 45, New Delhi',
-        receiverName: 'Rajiv Mehta',
-        receiverContact: '+91 98450 12345',
-        packageDescription: 'Cardiac Medicines',
-        status: 'Assigned',
-        assignedAt: '2026-12-01T10:00:00Z',
-        statusHistory: [
-          {
-            status: 'Assigned',
-            timestamp: '2026-12-01T10:00:00Z',
-            updatedBy: 'admin',
-            notes: 'Assigned by dispatch',
-          },
-        ],
-        createdAt: '2026-12-01T10:00:00Z',
-        updatedAt: '2026-12-01T10:00:00Z',
-      },
-      {
-        id: 'del-102',
-        hospitalId: 'hosp-001',
-        deliveryId: 'DEL-2026-002',
-        deliveryPersonId: 'emp-del-02',
-        deliveryPersonName: 'Another Rider',
-        deliveryAddress: 'Other Address',
-        receiverName: 'Someone Else',
-        receiverContact: '+91 99999 99999',
-        status: 'Assigned',
-        assignedAt: '2026-12-01T10:05:00Z',
-        statusHistory: [],
-        createdAt: '2026-12-01T10:05:00Z',
-        updatedAt: '2026-12-01T10:05:00Z',
-      },
-    ];
+  it('should normalize Kadai delivery_orders payload with pickup/drop locations and items', () => {
+    const normalized: HospitalDelivery = normalizeDeliveryOrder('ord-123', {
+      orderId: 'KADAI-820981',
+      shopId: 'shop-001',
+      shopName: 'Kadai Pro Store',
+      shopAddress: 'Main Road, Sattur',
+      customerName: 'Ebineser',
+      customerPhone: '+911234567890',
+      deliveryAddress: 'Padanthal, Sattur, Virudhunagar, Tamil Nadu',
+      items: [{ itemName: 'Jeans (Momfit)', qty: 2, price: 1140 }],
+      totalAmount: 2280,
+      paymentMode: 'COD',
+      assignedStaffId: '2026DEL001',
+      assignedStaffName: 'Ramesh',
+      assignedStaffPhone: '6379579153',
+      status: 'assigned',
+    });
 
-    const mine = deliveries.filter(
-      (d) => d.hospitalId === 'hosp-001' && d.deliveryPersonId === 'emp-del-01'
-    );
-    expect(mine).toHaveLength(1);
-    expect(mine[0].deliveryId).toBe('DEL-2026-001');
+    expect(normalized.deliveryId).toBe('#KADAI-820981');
+    expect(normalized.status).toBe('Assigned');
+    expect(normalized.customerMapUrl).toContain('google.com/maps');
+    expect(normalized.shopMapUrl).toContain('google.com/maps');
+    expect(normalized.packageDescription).toBe('Jeans (Momfit) ×2');
+    expect(normalized.totalAmount).toBe(2280);
   });
 
-  it('should reject unauthorized or out-of-order status transitions in deliveryPersonFirestoreService', async () => {
+  it('should reject unauthorized or out-of-order status transitions', async () => {
     const mockGetDoc = getDoc as jest.Mock;
     const mockUpdateDoc = updateDoc as jest.Mock;
 
     mockGetDoc.mockResolvedValueOnce({
       exists: () => true,
       data: () => ({
-        id: 'del-1',
-        deliveryId: 'DEL-2026-001',
-        deliveryPersonId: 'emp-del-01',
-        deliveryPersonName: 'Karan Verma',
-        deliveryAddress: 'Ward 4',
-        receiverName: 'Rajiv',
-        receiverContact: '9845012345',
-        status: 'Assigned',
+        id: 'ord-1',
+        orderId: 'KADAI-100',
+        shopId: 'shop-001',
+        assignedStaffId: '2026DEL001',
+        assignedStaffName: 'Ramesh',
+        status: 'assigned',
         statusHistory: [],
       }),
     });
 
-    // Different delivery person cannot accept
     const unauthRes = await deliveryPersonFirestoreService.acceptDelivery(
-      'hosp-001',
-      'del-1',
-      'emp-other',
+      'shop-001',
+      'ord-1',
+      'OTHER-STAFF',
       'Intruder'
     );
     expect(unauthRes.success).toBe(false);
     expect(unauthRes.error).toContain('Unauthorized');
     expect(mockUpdateDoc).not.toHaveBeenCalled();
 
-    // Cannot skip Accepted -> Delivered directly from Assigned
     mockGetDoc.mockResolvedValueOnce({
       exists: () => true,
       data: () => ({
-        id: 'del-1',
-        deliveryId: 'DEL-2026-001',
-        deliveryPersonId: 'emp-del-01',
-        deliveryPersonName: 'Karan Verma',
-        deliveryAddress: 'Ward 4',
-        receiverName: 'Rajiv',
-        receiverContact: '9845012345',
-        status: 'Assigned',
+        id: 'ord-1',
+        orderId: 'KADAI-100',
+        shopId: 'shop-001',
+        assignedStaffId: '2026DEL001',
+        assignedStaffName: 'Ramesh',
+        status: 'assigned',
         statusHistory: [],
       }),
     });
     const invalidStepRes = await deliveryPersonFirestoreService.updateDeliveryStatus(
-      'hosp-001',
-      'del-1',
-      'emp-del-01',
+      'shop-001',
+      'ord-1',
+      '2026DEL001',
       'Delivered'
     );
     expect(invalidStepRes.success).toBe(false);
@@ -161,65 +127,100 @@ describe('Hospital Delivery Person App – Website Parity Tests', () => {
     expect(mockUpdateDoc).not.toHaveBeenCalled();
   });
 
-  it('should advance Assigned -> Accepted -> Collected -> On the Way -> Delivered and free availability', async () => {
+  it('should sync Accepted and Delivered across delivery_orders, POS local_orders, and staff availability', async () => {
     const mockGetDoc = getDoc as jest.Mock;
     const mockUpdateDoc = updateDoc as jest.Mock;
-    const mockSetDoc = setDoc as jest.Mock;
+    const mockAddDoc = addDoc as jest.Mock;
 
-    // Step 1: Assigned -> Accepted
-    mockGetDoc.mockResolvedValueOnce({
-      exists: () => true,
-      data: () => ({
-        id: 'del-1',
-        deliveryId: 'DEL-2026-001',
-        deliveryPersonId: 'emp-del-01',
-        deliveryPersonName: 'Karan Verma',
-        status: 'Assigned',
-        statusHistory: [],
-      }),
-    });
+    // Step 1: assigned -> accepted
+    mockGetDoc
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({
+          id: 'ord-1',
+          orderId: 'KADAI-820981',
+          orderDocId: 'ord-1',
+          shopId: 'shop-001',
+          subCollection: 'local_orders',
+          customerUid: 'cust-1',
+          customerName: 'Ebineser',
+          assignedStaffId: '2026DEL001',
+          assignedStaffName: 'Ramesh',
+          assignedStaffPhone: '6379579153',
+          status: 'assigned',
+          statusHistory: [],
+        }),
+      })
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({ status: 'Out For Delivery', orderedShops: [] }),
+      });
+
     const acceptRes = await deliveryPersonFirestoreService.acceptDelivery(
-      'hosp-001',
-      'del-1',
-      'emp-del-01',
-      'Karan Verma'
+      'shop-001',
+      'ord-1',
+      '2026DEL001',
+      'Ramesh',
+      '6379579153'
     );
     expect(acceptRes.success).toBe(true);
     expect(mockUpdateDoc).toHaveBeenCalledWith(
-      'hospitals/hosp-001/deliveries/del-1',
-      expect.objectContaining({ status: 'Accepted' })
+      'delivery_orders/ord-1',
+      expect.objectContaining({ status: 'accepted', deliveryStatus: 'accepted' })
     );
-    expect(mockSetDoc).toHaveBeenCalled();
+    expect(mockUpdateDoc).toHaveBeenCalledWith(
+      'users/shop-001/delivery_orders/ord-1',
+      expect.objectContaining({ status: 'accepted', deliveryStatus: 'accepted' })
+    );
+    expect(mockUpdateDoc).toHaveBeenCalledWith(
+      'users/shop-001/local_orders/ord-1',
+      expect.objectContaining({ deliveryStatus: 'accepted' })
+    );
+    expect(mockAddDoc).toHaveBeenCalled();
 
-    // Step 2: On the Way -> Delivered
-    mockGetDoc.mockResolvedValueOnce({
-      exists: () => true,
-      data: () => ({
-        id: 'del-1',
-        deliveryId: 'DEL-2026-001',
-        deliveryPersonId: 'emp-del-01',
-        deliveryPersonName: 'Karan Verma',
-        receiverName: 'Rajiv Mehta',
-        deliveryAddress: 'Sector 45',
-        status: 'On the Way',
-        statusHistory: [],
-      }),
-    });
+    // Step 2: on_the_way -> delivered
+    mockGetDoc
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({
+          id: 'ord-1',
+          orderId: 'KADAI-820981',
+          orderDocId: 'ord-1',
+          shopId: 'shop-001',
+          subCollection: 'local_orders',
+          customerUid: 'cust-1',
+          customerName: 'Ebineser',
+          deliveryAddress: 'Sattur',
+          assignedStaffId: '2026DEL001',
+          assignedStaffName: 'Ramesh',
+          status: 'on_the_way',
+          statusHistory: [],
+        }),
+      })
+      .mockResolvedValueOnce({
+        exists: () => true,
+        data: () => ({ status: 'Out For Delivery', orderedShops: [] }),
+      });
+
     const deliveredRes = await deliveryPersonFirestoreService.updateDeliveryStatus(
-      'hosp-001',
-      'del-1',
-      'emp-del-01',
+      'shop-001',
+      'ord-1',
+      '2026DEL001',
       'Delivered',
-      'Handed over to Rajiv',
-      'Karan Verma'
+      'Handed over to Ebineser',
+      'Ramesh'
     );
     expect(deliveredRes.success).toBe(true);
     expect(mockUpdateDoc).toHaveBeenCalledWith(
-      'hospitals/hosp-001/deliveries/del-1',
-      expect.objectContaining({ status: 'Delivered' })
+      'delivery_orders/ord-1',
+      expect.objectContaining({ status: 'delivered', deliveryStatus: 'delivered' })
     );
     expect(mockUpdateDoc).toHaveBeenCalledWith(
-      'hospitals/hosp-001/employees/emp-del-01',
+      'users/shop-001/local_orders/ord-1',
+      expect.objectContaining({ status: 'Delivered', deliveryStatus: 'delivered' })
+    );
+    expect(mockUpdateDoc).toHaveBeenCalledWith(
+      'users/shop-001/staffs/2026DEL001',
       expect.objectContaining({ availabilityStatus: 'available' })
     );
   });

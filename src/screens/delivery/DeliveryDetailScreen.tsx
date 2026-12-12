@@ -72,24 +72,26 @@ export const DeliveryDetailScreen: React.FC = () => {
 
   const hospitalId = user?.hospitalId || '';
   const deliveryPersonId = user?.id || '';
-  const deliveryPersonName = user?.name || 'Hospital Delivery Partner';
+  const deliveryPersonPhone = user?.phone || user?.mobile || '';
+  const deliveryPersonName = user?.name || 'Delivery Partner';
 
   useEffect(() => {
     if (!deliveryId || !hospitalId || !deliveryPersonId) return;
 
     const unsub = deliveryPersonFirestoreService.subscribeDeliveryById(
-      hospitalId,
+      initialDelivery?.shopId || hospitalId,
       deliveryId,
       deliveryPersonId,
       (data) => {
         setDelivery(data);
         setLoading(false);
       },
-      () => setLoading(false)
+      () => setLoading(false),
+      deliveryPersonPhone
     );
 
     return () => unsub();
-  }, [deliveryId, hospitalId, deliveryPersonId]);
+  }, [deliveryId, hospitalId, deliveryPersonId, deliveryPersonPhone, initialDelivery?.shopId]);
 
   if (loading) {
     return (
@@ -122,11 +124,24 @@ export const DeliveryDetailScreen: React.FC = () => {
     });
   };
 
-  const handleOpenMaps = (address: string) => {
-    const encoded = encodeURIComponent(address);
-    const url = `https://www.google.com/maps/search/?api=1&query=${encoded}`;
+  const handleOpenMaps = (
+    address: string,
+    lat?: number | null,
+    lng?: number | null,
+    fallbackUrl?: string
+  ) => {
+    let url = fallbackUrl || '';
+    if (lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+      url = `https://www.google.com/maps/search/?api=1&query=${Number(lat)},${Number(lng)}`;
+    } else if (!url && address && address !== 'Address not provided') {
+      url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+    }
+    if (!url) {
+      Alert.alert('Location Unavailable', 'No address or GPS coordinates available.');
+      return;
+    }
     Linking.openURL(url).catch(() => {
-      Alert.alert('Delivery Address', address);
+      Alert.alert('Location Address', address || url);
     });
   };
 
@@ -134,10 +149,11 @@ export const DeliveryDetailScreen: React.FC = () => {
     setActionLoading(true);
     try {
       const res = await deliveryPersonFirestoreService.acceptDelivery(
-        hospitalId,
+        delivery.shopId || hospitalId,
         delivery.id,
         deliveryPersonId,
-        deliveryPersonName
+        deliveryPersonName,
+        deliveryPersonPhone
       );
       if (!res.success) {
         Alert.alert('Cannot Accept', res.error || 'Failed to accept delivery.');
@@ -151,11 +167,12 @@ export const DeliveryDetailScreen: React.FC = () => {
     setActionLoading(true);
     try {
       const res = await deliveryPersonFirestoreService.rejectDelivery(
-        hospitalId,
+        delivery.shopId || hospitalId,
         delivery.id,
         deliveryPersonId,
         rejectReason.trim() || 'Unavailable at this time',
-        deliveryPersonName
+        deliveryPersonName,
+        deliveryPersonPhone
       );
       if (res.success) {
         navigation.goBack();
@@ -171,12 +188,13 @@ export const DeliveryDetailScreen: React.FC = () => {
     setActionLoading(true);
     try {
       const res = await deliveryPersonFirestoreService.updateDeliveryStatus(
-        hospitalId,
+        delivery.shopId || hospitalId,
         delivery.id,
         deliveryPersonId,
         nextStatus,
         notes,
-        deliveryPersonName
+        deliveryPersonName,
+        deliveryPersonPhone
       );
       if (!res.success) {
         Alert.alert('Update Failed', res.error || 'Could not update delivery status.');
@@ -199,7 +217,7 @@ export const DeliveryDetailScreen: React.FC = () => {
         <View style={{ flex: 1, marginLeft: 12 }}>
           <Text style={styles.headerTitle}>Order {delivery.deliveryId || delivery.id}</Text>
           <Text style={styles.headerSubtitle}>
-            {hospital?.hospitalName || 'Upstage Hospital'}
+            {delivery.shopName || hospital?.hospitalName || 'Kadai Store'}
           </Text>
         </View>
         <View
@@ -258,16 +276,16 @@ export const DeliveryDetailScreen: React.FC = () => {
           </View>
         )}
 
-        {/* Order Items & Assignment Info */}
+        {/* Order Items & Payment Collection Info */}
         <View style={styles.card}>
-          <Text style={styles.cardSectionTitle}>ORDER & DISPATCH DETAILS</Text>
+          <Text style={styles.cardSectionTitle}>ORDER ITEMS &amp; COLLECTION</Text>
           <View style={styles.itemRow}>
             <View style={styles.itemIconBox}>
               <Package size={20} color={colors.primary} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={styles.itemDesc}>
-                {delivery.packageDescription || 'Hospital Medical Delivery'}
+                {delivery.packageDescription || 'Online Store Delivery'}
               </Text>
               <Text style={styles.itemMeta}>
                 Order Code: {delivery.deliveryId || delivery.id}
@@ -275,13 +293,50 @@ export const DeliveryDetailScreen: React.FC = () => {
             </View>
           </View>
 
+          {Array.isArray(delivery.items) && delivery.items.length > 0 && (
+            <View style={styles.itemsListBox}>
+              {delivery.items.map((it, idx) => {
+                const qty = Number(it?.qty ?? it?.quantity ?? 1) || 1;
+                const price = Number(it?.price ?? it?.salesPrice ?? 0) || 0;
+                return (
+                  <View key={idx} style={styles.itemLineRow}>
+                    <Text style={styles.itemLineName} numberOfLines={1}>
+                      • {it?.itemName || it?.name || 'Item'}
+                    </Text>
+                    <Text style={styles.itemLinePrice}>
+                      {qty} × ₹{price.toFixed(2)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+
+          <View
+            style={[
+              styles.paymentBanner,
+              String(delivery.paymentMode || 'COD').toUpperCase() === 'COD'
+                ? styles.paymentBannerCod
+                : styles.paymentBannerPaid,
+            ]}
+          >
+            <Text style={styles.paymentBannerLabel}>
+              {String(delivery.paymentMode || 'COD').toUpperCase() === 'COD'
+                ? '💵 Cash to Collect (COD)'
+                : `✅ Prepaid (${delivery.paymentMode || 'ONLINE'})`}
+            </Text>
+            <Text style={styles.paymentBannerAmt}>
+              ₹{Number(delivery.totalAmount || 0).toFixed(2)}
+            </Text>
+          </View>
+
           <View style={styles.divider} />
 
           <View style={styles.metaGrid}>
             <View style={styles.metaRow}>
-              <Text style={styles.metaKey}>Pickup Location</Text>
+              <Text style={styles.metaKey}>Pickup Store</Text>
               <Text style={styles.metaVal}>
-                {hospital?.hospitalName || 'Hospital Dispatch'}
+                {delivery.shopName || hospital?.hospitalName || 'Store Pickup'}
               </Text>
             </View>
             <View style={styles.metaRow}>
@@ -306,14 +361,60 @@ export const DeliveryDetailScreen: React.FC = () => {
           </View>
         </View>
 
-        {/* Receiver & Destination Address Card */}
+        {/* Pickup Store Location Card */}
         <View style={styles.card}>
-          <Text style={styles.cardSectionTitle}>RECEIVER & DELIVERY ADDRESS</Text>
+          <Text style={styles.cardSectionTitle}>PICKUP LOCATION (STORE)</Text>
+          <View style={styles.infoBlock}>
+            <View style={styles.infoLabelRow}>
+              <Building2 size={13} color="#059669" />
+              <Text style={styles.infoLabel}>STORE NAME &amp; ADDRESS</Text>
+            </View>
+            <Text style={styles.infoValueBold}>
+              {delivery.shopName || hospital?.hospitalName || 'Store Pickup'}
+            </Text>
+            <Text style={styles.addressText}>
+              {delivery.shopAddress || hospital?.address || 'Store address not configured'}
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
+              {(delivery.shopAddress || delivery.shopMapUrl || delivery.shopLatitude != null) && (
+                <TouchableOpacity
+                  onPress={() =>
+                    handleOpenMaps(
+                      delivery.shopAddress || delivery.shopName || '',
+                      delivery.shopLatitude,
+                      delivery.shopLongitude,
+                      delivery.shopMapUrl
+                    )
+                  }
+                  style={[styles.mapsBtn, { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' }]}
+                >
+                  <Navigation size={13} color="#059669" />
+                  <Text style={[styles.mapsBtnText, { color: '#059669' }]}>
+                    Navigate to Store
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {(delivery.shopPhone || hospital?.phone) ? (
+                <TouchableOpacity
+                  onPress={() => handleCall(delivery.shopPhone || hospital?.phone || '')}
+                  style={[styles.callBtn, { backgroundColor: '#059669' }]}
+                >
+                  <PhoneCall size={13} color="#FFFFFF" />
+                  <Text style={styles.callBtnText}>Call Store</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </View>
+        </View>
+
+        {/* Customer & Destination Address Card */}
+        <View style={styles.card}>
+          <Text style={styles.cardSectionTitle}>DROP LOCATION &amp; CUSTOMER</Text>
 
           <View style={styles.infoBlock}>
             <View style={styles.infoLabelRow}>
               <User size={13} color={colors.primary} />
-              <Text style={styles.infoLabel}>RECEIVER NAME</Text>
+              <Text style={styles.infoLabel}>CUSTOMER NAME</Text>
             </View>
             <Text style={styles.infoValueBold}>{delivery.receiverName}</Text>
           </View>
@@ -321,32 +422,41 @@ export const DeliveryDetailScreen: React.FC = () => {
           <View style={styles.infoBlock}>
             <View style={styles.infoLabelRow}>
               <PhoneCall size={13} color={colors.primary} />
-              <Text style={styles.infoLabel}>RECEIVER CONTACT NUMBER</Text>
+              <Text style={styles.infoLabel}>CUSTOMER CONTACT NUMBER</Text>
             </View>
             <View style={styles.phoneActionRow}>
-              <Text style={styles.phoneText}>{delivery.receiverContact}</Text>
-              <TouchableOpacity
-                onPress={() => handleCall(delivery.receiverContact)}
-                style={styles.callBtn}
-              >
-                <PhoneCall size={13} color="#FFFFFF" />
-                <Text style={styles.callBtnText}>Call Receiver</Text>
-              </TouchableOpacity>
+              <Text style={styles.phoneText}>{delivery.receiverContact || 'N/A'}</Text>
+              {delivery.receiverContact ? (
+                <TouchableOpacity
+                  onPress={() => handleCall(delivery.receiverContact)}
+                  style={styles.callBtn}
+                >
+                  <PhoneCall size={13} color="#FFFFFF" />
+                  <Text style={styles.callBtnText}>Call Customer</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           </View>
 
           <View style={styles.infoBlock}>
             <View style={styles.infoLabelRow}>
-              <MapPin size={13} color={colors.primary} />
-              <Text style={styles.infoLabel}>DESTINATION ADDRESS</Text>
+              <MapPin size={13} color="#E11D48" />
+              <Text style={styles.infoLabel}>CUSTOMER DROP ADDRESS</Text>
             </View>
             <Text style={styles.addressText}>{delivery.deliveryAddress}</Text>
             <TouchableOpacity
-              onPress={() => handleOpenMaps(delivery.deliveryAddress)}
+              onPress={() =>
+                handleOpenMaps(
+                  delivery.deliveryAddress,
+                  delivery.deliveryLatitude,
+                  delivery.deliveryLongitude,
+                  delivery.customerMapUrl
+                )
+              }
               style={styles.mapsBtn}
             >
               <Navigation size={13} color={colors.primary} />
-              <Text style={styles.mapsBtnText}>Open Address in Maps</Text>
+              <Text style={styles.mapsBtnText}>Navigate to Customer in Maps</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -659,6 +769,58 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     marginTop: 2,
+  },
+  itemsListBox: {
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 10,
+    gap: 5,
+  },
+  itemLineRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  itemLineName: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#1E293B',
+  },
+  itemLinePrice: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  paymentBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  paymentBannerCod: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  paymentBannerPaid: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  paymentBannerLabel: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  paymentBannerAmt: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: '#0F172A',
   },
   divider: {
     height: 1,

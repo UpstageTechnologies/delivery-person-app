@@ -100,6 +100,7 @@ jest.mock('firebase/auth', () => ({
   signInWithEmailAndPassword: jest.fn(async (_auth, email) => ({
     user: { uid: `mock_uid_${email.replace(/[^a-zA-Z0-9]/g, '_')}`, email, getIdToken: async () => 'mock-token' },
   })),
+  signInAnonymously: jest.fn(async () => ({ user: { uid: 'anon-delivery-uid', isAnonymous: true } })),
   onAuthStateChanged: jest.fn(() => () => {}),
   sendPasswordResetEmail: jest.fn(async () => {}),
   signOut: jest.fn(async () => {}),
@@ -114,6 +115,7 @@ jest.mock('firebase/firestore', () => ({
   where: jest.fn((...args) => args),
   onSnapshot: jest.fn(() => () => {}),
   setDoc: jest.fn(async () => {}),
+  addDoc: jest.fn(async () => ({ id: 'mock-doc-id' })),
   updateDoc: jest.fn(async () => {}),
   getDocs: jest.fn(async () => ({ docs: [], empty: true })),
   getDoc: jest.fn(async (path) => ({

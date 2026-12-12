@@ -1,20 +1,21 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {
-  signInWithEmailAndPassword,
-  signOut,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  User as FirebaseUser,
-} from 'firebase/auth';
+import { signOut } from 'firebase/auth';
 import {
   collection,
   doc,
   getDoc,
   getDocs,
   onSnapshot,
+  query,
+  where,
+  updateDoc,
 } from 'firebase/firestore';
-import { getFirebaseAuth, getFirebaseFirestore } from '../config/firebase';
+import {
+  getFirebaseAuth,
+  getFirebaseFirestore,
+  ensureFirebaseAuthSession,
+} from '../config/firebase';
 import {
   DeliveryAuthUser,
   AuthState,
@@ -28,14 +29,15 @@ import {
 import { deliveryPersonFirestoreService } from '../services/deliveryPersonFirestoreService';
 import {
   normalizeLoginId,
-  getSyntheticEmailForLoginId,
+  normalizePhoneLast10,
+  verifyPasswordSync,
   hasDeliveryPersonRole,
 } from '../utils/employeeAuthUtils';
 
-const AUTH_STORAGE_KEY = '@upstage_delivery_auth_user_v2';
+const AUTH_STORAGE_KEY = '@kadai_delivery_auth_user_v1';
 
 interface DeliveryAuthContextType extends AuthState {
-  login: (loginId: string, password: string) => Promise<boolean>;
+  login: (staffIdOrPhone: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
   resetPassword: (emailOrLoginId: string) => Promise<void>;
   setAvailabilityStatus: (status: AvailabilityStatus) => Promise<void>;
@@ -44,112 +46,202 @@ interface DeliveryAuthContextType extends AuthState {
 
 const DeliveryAuthContext = createContext<DeliveryAuthContextType | undefined>(undefined);
 
-async function resolveEmployeeAndHospital(
-  fbUser: FirebaseUser
+async function lookupStaffDoc(rawInput: string): Promise<{
+  staffData: Record<string, any>;
+  staffDocId: string;
+} | null> {
+  const db = getFirebaseFirestore();
+  const trimmed = rawInput.trim();
+  const upperId = normalizeLoginId(trimmed);
+
+  // 1. Direct lookup in root `staffs` by uppercase Staff ID (e.g. DEL-101, 2026DEL001)
+  if (upperId) {
+    const upperSnap = await getDoc(doc(db, 'staffs', upperId));
+    if (upperSnap.exists()) {
+      return { staffData: upperSnap.data(), staffDocId: upperSnap.id };
+    }
+  }
+
+  // 2. Exact-case lookup
+  if (trimmed && trimmed !== upperId) {
+    const exactSnap = await getDoc(doc(db, 'staffs', trimmed));
+    if (exactSnap.exists()) {
+      return { staffData: exactSnap.data(), staffDocId: exactSnap.id };
+    }
+  }
+
+  // 3. Query by `staffId` field
+  if (upperId) {
+    const q = query(
+      collection(db, 'staffs'),
+      where('staffId', 'in', upperId !== trimmed ? [upperId, trimmed] : [upperId])
+    );
+    const qSnap = await getDocs(q);
+    if (!qSnap.empty) {
+      return { staffData: qSnap.docs[0].data(), staffDocId: qSnap.docs[0].id };
+    }
+  }
+
+  // 4. Lookup by registered Mobile Number (for delivery boys auto-registered or logging in with phone)
+  const phone10 = normalizePhoneLast10(trimmed);
+  if (phone10.length >= 8) {
+    const delSnap = await getDocs(
+      query(collection(db, 'staffs'), where('role', '==', 'delivery'))
+    );
+    const matched = delSnap.docs.find((d) => {
+      const data = d.data();
+      const mob10 = normalizePhoneLast10(data.mobile || data.phone);
+      return mob10 && mob10 === phone10;
+    });
+    if (matched) {
+      return { staffData: matched.data(), staffDocId: matched.id };
+    }
+  }
+
+  return null;
+}
+
+async function resolveShopAndStaff(
+  staffData: Record<string, any>,
+  staffDocId: string
 ): Promise<{
   profile: UserProfileDoc;
   employee: HospitalEmployeeProfile;
-  hospital: HospitalInfo;
+  shop: HospitalInfo;
 }> {
   const db = getFirebaseFirestore();
-  const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
+  const staffId = String(staffData.staffId || staffDocId || '').trim();
 
-  if (!userSnap.exists()) {
-    throw new Error('Staff profile not found in hospital directory. Please contact your Hospital Administrator.');
+  if (staffData.status === 'inactive' || staffData.isActive === false) {
+    throw new Error('Your delivery partner account is inactive. Please contact your Store Owner.');
+  }
+  if (String(staffData.approvalStatus || 'approved').toLowerCase() === 'rejected') {
+    throw new Error('Your staff account access was rejected by the Store Owner.');
   }
 
-  const profile = userSnap.data() as UserProfileDoc;
+  let shopId = String(
+    staffData.masterUid ||
+      staffData.ownerUid ||
+      staffData.shopId ||
+      staffData.userId ||
+      staffData.uid ||
+      ''
+  ).trim();
 
-  if (profile.status === 'pending_approval') {
-    throw new Error('Your account is awaiting Hospital Admin / Owner approval.');
-  }
-  if (profile.status === 'rejected') {
-    throw new Error('Your staff registration request was rejected. Please contact your Hospital Administrator.');
-  }
-  if (profile.status === 'inactive' || profile.status === 'suspended') {
-    throw new Error('Your hospital staff account has been deactivated. Please contact your Hospital Administrator.');
+  // Auto-heal shopId if missing from root staffs mirror
+  if (!shopId) {
+    try {
+      const usersSnap = await getDocs(collection(db, 'users'));
+      for (const uDoc of usersSnap.docs) {
+        const subSnap = await getDoc(doc(db, 'users', uDoc.id, 'staffs', staffId));
+        if (subSnap.exists()) {
+          shopId = uDoc.id;
+          try {
+            await updateDoc(doc(db, 'staffs', staffDocId), {
+              masterUid: uDoc.id,
+              shopId: uDoc.id,
+            });
+          } catch {}
+          break;
+        }
+      }
+    } catch {}
   }
 
-  const hospitalId = profile.hospitalId;
-  if (!hospitalId) {
-    throw new Error('No hospital tenant assigned to your account.');
+  if (!shopId) {
+    throw new Error('Store link missing for this staff account. Please ask your Store Owner to re-save it.');
   }
 
-  // Fetch hospital document
-  let hospital: HospitalInfo = {
-    hospitalId,
-    hospitalName: 'Upstage Multi-Speciality Hospital',
-    code: 'UPH-01',
+  // Verify authoritative subcollection staff doc if accessible
+  let liveStaff = { ...staffData };
+  try {
+    const subSnap = await getDoc(doc(db, 'users', shopId, 'staffs', staffId));
+    if (subSnap.exists()) {
+      liveStaff = { ...liveStaff, ...subSnap.data() };
+    }
+  } catch {}
+
+  if (liveStaff.status === 'inactive' || liveStaff.isActive === false) {
+    throw new Error('Your delivery account has been deactivated by the Store Owner.');
+  }
+
+  // Fetch Shop metadata from `users/{shopId}`
+  let shop: HospitalInfo = {
+    hospitalId: shopId,
+    hospitalName: 'Kadai Store',
+    code: staffId,
   };
   try {
-    const hospSnap = await getDoc(doc(db, 'hospitals', hospitalId));
-    if (hospSnap.exists()) {
-      const hData = hospSnap.data();
-      hospital = {
-        hospitalId,
-        hospitalName: hData.hospitalName || hData.name || 'Upstage Multi-Speciality Hospital',
-        code: hData.code || 'UPH-01',
-        address: hData.address,
-        city: hData.city,
-        phone: hData.phone,
-        email: hData.email,
+    const shopSnap = await getDoc(doc(db, 'users', shopId));
+    if (shopSnap.exists()) {
+      const sData = shopSnap.data();
+      const rawAddr = sData.local_address || sData.global_address || sData.address || '';
+      const shopAddr = typeof rawAddr === 'string' ? rawAddr : rawAddr?.fullAddress || '';
+      shop = {
+        hospitalId: shopId,
+        hospitalName:
+          sData.shopName ||
+          sData.storeName ||
+          sData.local_shopName ||
+          sData.global_shopName ||
+          sData.name ||
+          'Kadai Store',
+        code: sData.shopCode || 'STORE',
+        address: shopAddr,
+        city: sData.city,
+        phone: sData.phone || sData.mobile || '',
+        email: sData.email || '',
+        latitude: sData.latitude ?? sData.lat ?? null,
+        longitude: sData.longitude ?? sData.lng ?? null,
       };
     }
   } catch (e) {
-    console.warn('Could not load hospital metadata:', e);
+    console.warn('Could not load store metadata:', e);
   }
 
-  // Resolve employee document from hospitals/{hospitalId}/employees
-  let empData: HospitalEmployeeProfile | null = null;
+  const employee: HospitalEmployeeProfile = {
+    id: staffId,
+    staffId,
+    hospitalId: shopId,
+    shopId,
+    hospitalName: shop.hospitalName,
+    employeeCode: staffId,
+    employeeLoginId: staffId,
+    loginId: staffId,
+    name: String(liveStaff.name || 'Delivery Partner'),
+    email: String(liveStaff.email || ''),
+    phone: String(liveStaff.mobile || liveStaff.phone || ''),
+    mobile: String(liveStaff.mobile || liveStaff.phone || ''),
+    address: String(liveStaff.address || ''),
+    departmentId: 'delivery',
+    departmentName: 'Order Delivery & Dispatch',
+    designation: 'Delivery Partner',
+    joiningDate: '',
+    role: String(liveStaff.role || 'delivery'),
+    primaryRole: String(liveStaff.primaryRole || liveStaff.role || 'delivery'),
+    additionalRoles: Array.isArray(liveStaff.additionalRoles) ? liveStaff.additionalRoles : [],
+    status: liveStaff.status === 'inactive' || liveStaff.isActive === false ? 'inactive' : 'active',
+    isActive: liveStaff.isActive !== false,
+    availabilityStatus: liveStaff.availabilityStatus || 'available',
+    lastAvailabilityUpdate: liveStaff.lastAvailabilityUpdate,
+  };
 
-  if (profile.employeeId) {
-    const empSnap = await getDoc(doc(db, 'hospitals', hospitalId, 'employees', profile.employeeId));
-    if (empSnap.exists()) {
-      empData = { ...(empSnap.data() as HospitalEmployeeProfile), id: empSnap.id };
-    }
+  const profile: UserProfileDoc = {
+    uid: shopId,
+    name: employee.name,
+    email: employee.email || '',
+    loginId: staffId,
+    hospitalId: shopId,
+    role: employee.role || 'delivery',
+    status: 'active',
+    employeeId: staffId,
+  };
+
+  if (!hasDeliveryPersonRole(profile, employee)) {
+    throw new Error('Access denied: This Staff ID is not assigned the Delivery Boy role.');
   }
 
-  if (!empData) {
-    const allEmpsSnap = await getDocs(collection(db, 'hospitals', hospitalId, 'employees'));
-    const userEmail = (fbUser.email || '').toLowerCase().trim();
-    const profileLogin = (profile.loginId || '').toUpperCase().trim();
-
-    const matchingDoc = allEmpsSnap.docs.find((d) => {
-      const dData = d.data();
-      if (dData.authUid && dData.authUid === fbUser.uid) return true;
-      if (userEmail && dData.syntheticEmail && dData.syntheticEmail.toLowerCase().trim() === userEmail) return true;
-      if (userEmail && dData.email && dData.email.toLowerCase().trim() === userEmail) return true;
-      if (profileLogin && dData.employeeLoginId && dData.employeeLoginId.toUpperCase().trim() === profileLogin) return true;
-      if (profileLogin && dData.loginId && dData.loginId.toUpperCase().trim() === profileLogin) return true;
-      return false;
-    });
-
-    if (matchingDoc) {
-      empData = { ...(matchingDoc.data() as HospitalEmployeeProfile), id: matchingDoc.id };
-    }
-  }
-
-  if (!empData) {
-    throw new Error('Employee record not found in your hospital roster. Please contact Hospital Administration.');
-  }
-
-  // Verify Employee Status & Approval
-  if (empData.status === 'pending_approval') {
-    throw new Error('Your employee profile is pending Admin/Owner approval.');
-  }
-  if (empData.status === 'rejected') {
-    throw new Error('Your employee profile was rejected by Hospital Administration.');
-  }
-  if (empData.status !== 'active') {
-    throw new Error('Your hospital staff account is inactive. Please contact Hospital Administration.');
-  }
-
-  // Verify Delivery Person Role
-  if (!hasDeliveryPersonRole(profile, empData)) {
-    throw new Error('Access denied: This account does not have the Delivery Person role.');
-  }
-
-  return { profile, employee: empData, hospital };
+  return { profile, employee, shop };
 }
 
 export const DeliveryAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -159,94 +251,98 @@ export const DeliveryAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Sync Firebase Auth session state
+  // Restore saved Delivery Partner session from AsyncStorage and subscribe to live staff status
   useEffect(() => {
-    const auth = getFirebaseAuth();
-    let employeeUnsub: (() => void) | null = null;
+    let staffUnsub: (() => void) | null = null;
+    let isMounted = true;
 
-    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
-      if (employeeUnsub) {
-        employeeUnsub();
-        employeeUnsub = null;
-      }
-
-      if (!fbUser) {
-        setUser(null);
-        setHospital(null);
-        setToken(null);
-        await AsyncStorage.removeItem(AUTH_STORAGE_KEY).catch(() => {});
-        setIsLoading(false);
-        return;
-      }
-
+    const restoreSession = async () => {
       try {
-        const { profile, employee, hospital: hospInfo } = await resolveEmployeeAndHospital(fbUser);
-        const idToken = await fbUser.getIdToken();
+        await ensureFirebaseAuthSession();
+        const storedRaw = await AsyncStorage.getItem(AUTH_STORAGE_KEY);
+        if (!storedRaw) {
+          if (isMounted) setIsLoading(false);
+          return;
+        }
+        const savedUser = JSON.parse(storedRaw) as DeliveryAuthUser;
+        const staffId = String(savedUser?.staffId || savedUser?.id || '').trim();
+        const shopId = String(savedUser?.shopId || savedUser?.hospitalId || '').trim();
+        if (!staffId || !shopId) {
+          await AsyncStorage.removeItem(AUTH_STORAGE_KEY).catch(() => {});
+          if (isMounted) setIsLoading(false);
+          return;
+        }
 
-        const authUser: DeliveryAuthUser = {
+        const db = getFirebaseFirestore();
+        const rootSnap = await getDoc(doc(db, 'staffs', staffId));
+        if (!rootSnap.exists()) {
+          await AsyncStorage.removeItem(AUTH_STORAGE_KEY).catch(() => {});
+          if (isMounted) setIsLoading(false);
+          return;
+        }
+
+        const { profile, employee, shop } = await resolveShopAndStaff(rootSnap.data(), rootSnap.id);
+        const restoredUser: DeliveryAuthUser = {
           ...employee,
-          uid: fbUser.uid,
-          hospitalId: hospInfo.hospitalId,
-          hospitalName: hospInfo.hospitalName,
-          token: idToken,
+          uid: shopId,
+          hospitalId: shopId,
+          hospitalName: shop.hospitalName,
           userProfile: profile,
         };
 
-        setUser(authUser);
-        setHospital(hospInfo);
-        setToken(idToken);
-        setError(null);
-        await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser)).catch(() => {});
+        if (isMounted) {
+          setUser(restoredUser);
+          setHospital(shop);
+          setToken(`staff:${staffId}`);
+          setError(null);
+          setIsLoading(false);
+        }
 
-        // Subscribe to real-time employee profile changes (status deactivation, availabilityStatus sync)
-        const db = getFirebaseFirestore();
-        const empRef = doc(db, 'hospitals', hospInfo.hospitalId, 'employees', employee.id);
-        employeeUnsub = onSnapshot(empRef, async (snap) => {
+        // Real-time staff status & availability listener
+        staffUnsub = onSnapshot(doc(db, 'users', shopId, 'staffs', staffId), async (snap) => {
           if (!snap.exists()) return;
-          const liveEmp = { ...(snap.data() as HospitalEmployeeProfile), id: snap.id };
-          if (liveEmp.status !== 'active' || !hasDeliveryPersonRole(profile, liveEmp)) {
-            await signOut(auth).catch(() => {});
-            setError('Your delivery access has been revoked or deactivated by Hospital Administration.');
+          const live = snap.data();
+          if (live.status === 'inactive' || live.isActive === false) {
+            setUser(null);
+            setHospital(null);
+            setToken(null);
+            await AsyncStorage.removeItem(AUTH_STORAGE_KEY).catch(() => {});
+            setError('Your delivery access has been deactivated by the Store Owner.');
             return;
           }
           setUser((prev) =>
             prev
               ? {
                   ...prev,
-                  ...liveEmp,
-                  uid: fbUser.uid,
-                  hospitalId: hospInfo.hospitalId,
-                  hospitalName: hospInfo.hospitalName,
+                  name: live.name || prev.name,
+                  phone: live.mobile || live.phone || prev.phone,
+                  mobile: live.mobile || live.phone || prev.mobile,
+                  availabilityStatus: live.availabilityStatus || prev.availabilityStatus,
                 }
               : prev
           );
         });
-      } catch (err: any) {
-        console.warn('Auth session verification failed:', err);
-        await signOut(auth).catch(() => {});
-        setUser(null);
-        setHospital(null);
-        setToken(null);
-        await AsyncStorage.removeItem(AUTH_STORAGE_KEY).catch(() => {});
-        setError(err?.message || 'Authentication verification failed.');
-      } finally {
-        setIsLoading(false);
+      } catch (err) {
+        console.warn('Session restore notice:', err);
+        if (isMounted) setIsLoading(false);
       }
-    });
+    };
+
+    restoreSession();
 
     return () => {
-      unsubAuth();
-      if (employeeUnsub) employeeUnsub();
+      isMounted = false;
+      if (staffUnsub) staffUnsub();
     };
   }, []);
 
-  const login = async (rawLoginId: string, password: string): Promise<boolean> => {
+  const login = async (rawStaffIdOrPhone: string, password: string): Promise<boolean> => {
     setIsLoading(true);
     setError(null);
 
-    const loginId = normalizeLoginId(rawLoginId);
-    if (!loginId) {
-      setError('Please enter your Employee User ID.');
+    const trimmed = (rawStaffIdOrPhone || '').trim();
+    if (!trimmed) {
+      setError('Please enter your Delivery Staff ID or registered Mobile Number.');
       setIsLoading(false);
       return false;
     }
@@ -256,75 +352,49 @@ export const DeliveryAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return false;
     }
 
-    const auth = getFirebaseAuth();
-    const syntheticEmail = getSyntheticEmailForLoginId(loginId);
-
     try {
-      let cred;
-      try {
-        cred = await signInWithEmailAndPassword(auth, syntheticEmail, password);
-      } catch (err: any) {
-        if (rawLoginId.includes('@') && rawLoginId.includes('.')) {
-          try {
-            cred = await signInWithEmailAndPassword(auth, rawLoginId.trim(), password);
-          } catch {
-            throw new Error('Invalid User ID or Password. Please verify your credentials.');
-          }
-        } else {
-          if (
-            err.code === 'auth/invalid-credential' ||
-            err.code === 'auth/user-not-found' ||
-            err.code === 'auth/wrong-password' ||
-            err.code === 'auth/invalid-login-credentials'
-          ) {
-            throw new Error('Invalid User ID or Password. Please verify your credentials.');
-          } else if (err.code === 'auth/too-many-requests') {
-            throw new Error('Too many failed login attempts. Please wait a moment before trying again.');
-          }
-          throw new Error(err?.message || 'Authentication failed. Please verify your credentials.');
-        }
+      await ensureFirebaseAuthSession();
+
+      const found = await lookupStaffDoc(trimmed);
+      if (!found) {
+        throw new Error('Delivery Staff ID or Mobile Number not found. Check with your Store Owner.');
       }
 
-      // Immediately validate employee, role, and approval status before allowing navigation
-      const { profile, employee, hospital: hospInfo } = await resolveEmployeeAndHospital(cred.user);
-      const idToken = await cred.user.getIdToken();
+      const { staffData, staffDocId } = found;
+      const isPwdOk = verifyPasswordSync(password, staffData.passwordHash, staffData.password);
+      if (!isPwdOk) {
+        throw new Error('Incorrect password. Please try again.');
+      }
 
+      const { profile, employee, shop } = await resolveShopAndStaff(staffData, staffDocId);
       const authUser: DeliveryAuthUser = {
         ...employee,
-        uid: cred.user.uid,
-        hospitalId: hospInfo.hospitalId,
-        hospitalName: hospInfo.hospitalName,
-        token: idToken,
+        uid: shop.hospitalId,
+        hospitalId: shop.hospitalId,
+        hospitalName: shop.hospitalName,
         userProfile: profile,
       };
 
       setUser(authUser);
-      setHospital(hospInfo);
-      setToken(idToken);
+      setHospital(shop);
+      setToken(`staff:${employee.id}`);
       await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(authUser)).catch(() => {});
       setIsLoading(false);
       return true;
     } catch (err: any) {
-      await signOut(auth).catch(() => {});
       setUser(null);
       setHospital(null);
       setToken(null);
-      setError(err?.message || 'Authentication failed. Please verify your Employee User ID and Password.');
+      setError(err?.message || 'Sign in failed. Please verify your Staff ID and Password.');
       setIsLoading(false);
       return false;
     }
   };
 
-  const resetPassword = async (emailOrLoginId: string): Promise<void> => {
-    const clean = emailOrLoginId.trim();
-    if (!clean) {
-      throw new Error('Please enter your registered work email address.');
-    }
-    const targetEmail =
-      clean.includes('@') && clean.includes('.')
-        ? clean
-        : getSyntheticEmailForLoginId(normalizeLoginId(clean));
-    await sendPasswordResetEmail(getFirebaseAuth(), targetEmail);
+  const resetPassword = async (_emailOrLoginId: string): Promise<void> => {
+    throw new Error(
+      'Please ask your Store Owner to update or reset your password in Store Staff Management.'
+    );
   };
 
   const setAvailabilityStatus = async (status: AvailabilityStatus): Promise<void> => {
@@ -338,7 +408,6 @@ export const DeliveryAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         status
       );
     } catch (err: any) {
-      // Revert optimistic update on error
       setUser((prev) => (prev ? { ...prev, availabilityStatus: prevStatus } : prev));
       throw err;
     }

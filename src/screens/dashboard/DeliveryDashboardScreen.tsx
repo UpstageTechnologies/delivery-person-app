@@ -115,7 +115,8 @@ export const DeliveryDashboardScreen: React.FC = () => {
 
   const hospitalId = user?.hospitalId || '';
   const deliveryPersonId = user?.id || '';
-  const deliveryPersonName = user?.name || 'Hospital Delivery Partner';
+  const deliveryPersonPhone = user?.phone || user?.mobile || '';
+  const deliveryPersonName = user?.name || 'Delivery Partner';
   const currentAvailability: AvailabilityStatus = user?.availabilityStatus || 'available';
 
   const [navTab, setNavTab] = useState<NavTab>('DASHBOARD');
@@ -155,27 +156,26 @@ export const DeliveryDashboardScreen: React.FC = () => {
       },
       (alert) => {
         setIncomingAlert(alert);
-      }
+      },
+      deliveryPersonPhone
     );
 
     return () => unsub();
-  }, [hospitalId, deliveryPersonId]);
+  }, [hospitalId, deliveryPersonId, deliveryPersonPhone]);
 
   const onRefresh = () => {
     setRefreshing(true);
     setTimeout(() => setRefreshing(false), 600);
   };
 
-  // Strict per-delivery-person list (already queried by deliveryPersonId, double-guarded here)
+  // Strict per-delivery-person list (already matched by Staff ID / phone in subscribeMyDeliveries)
   const myDeliveries = useMemo(() => {
-    return deliveries
-      .filter((d) => d.deliveryPersonId === deliveryPersonId)
-      .sort(
-        (a, b) =>
-          toValidDate(b.updatedAt || b.createdAt).getTime() -
-          toValidDate(a.updatedAt || a.createdAt).getTime()
-      );
-  }, [deliveries, deliveryPersonId]);
+    return [...deliveries].sort(
+      (a, b) =>
+        toValidDate(b.updatedAt || b.assignedAt || b.createdAt).getTime() -
+        toValidDate(a.updatedAt || a.assignedAt || a.createdAt).getTime()
+    );
+  }, [deliveries]);
 
   // Exact Website Statistics
   const pendingRequests = useMemo(
@@ -229,14 +229,15 @@ export const DeliveryDashboardScreen: React.FC = () => {
   }, [navTab, activeTab, myDeliveries, pendingRequests, completedDeliveries, searchQuery]);
 
   // Sequential Action Handlers
-  const handleAccept = async (deliveryId: string) => {
-    setIsUpdatingId(deliveryId);
+  const handleAccept = async (delivery: HospitalDelivery) => {
+    setIsUpdatingId(delivery.id);
     try {
       const res = await deliveryPersonFirestoreService.acceptDelivery(
-        hospitalId,
-        deliveryId,
+        delivery.shopId || hospitalId,
+        delivery.id,
         deliveryPersonId,
-        deliveryPersonName
+        deliveryPersonName,
+        deliveryPersonPhone
       );
       if (!res.success) {
         Alert.alert('Cannot Accept', res.error || 'Failed to accept delivery.');
@@ -251,11 +252,12 @@ export const DeliveryDashboardScreen: React.FC = () => {
     setIsUpdatingId(rejectModalDelivery.id);
     try {
       const res = await deliveryPersonFirestoreService.rejectDelivery(
-        hospitalId,
+        rejectModalDelivery.shopId || hospitalId,
         rejectModalDelivery.id,
         deliveryPersonId,
         rejectReason.trim() || 'Unavailable at this time',
-        deliveryPersonName
+        deliveryPersonName,
+        deliveryPersonPhone
       );
       if (res.success) {
         setRejectModalDelivery(null);
@@ -276,12 +278,13 @@ export const DeliveryDashboardScreen: React.FC = () => {
     setIsUpdatingId(delivery.id);
     try {
       const res = await deliveryPersonFirestoreService.updateDeliveryStatus(
-        hospitalId,
+        delivery.shopId || hospitalId,
         delivery.id,
         deliveryPersonId,
         nextStatus,
         notes,
-        deliveryPersonName
+        deliveryPersonName,
+        deliveryPersonPhone
       );
       if (!res.success) {
         Alert.alert('Update Failed', res.error || 'Could not update delivery status.');
@@ -303,7 +306,23 @@ export const DeliveryDashboardScreen: React.FC = () => {
     const clean = (phone || '').replace(/[^0-9+]/g, '');
     if (!clean) return;
     Linking.openURL(`tel:${clean}`).catch(() => {
-      Alert.alert('Contact Receiver', `Phone: ${phone}`);
+      Alert.alert('Contact Phone', `Phone: ${phone}`);
+    });
+  };
+
+  const handleOpenMaps = (address?: string, lat?: number | null, lng?: number | null, fallbackUrl?: string) => {
+    let url = fallbackUrl || '';
+    if (lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+      url = `https://www.google.com/maps/search/?api=1&query=${Number(lat)},${Number(lng)}`;
+    } else if (!url && address && address !== 'Address not provided') {
+      url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
+    }
+    if (!url) {
+      Alert.alert('Location Unavailable', 'No address or GPS coordinates provided for this order.');
+      return;
+    }
+    Linking.openURL(url).catch(() => {
+      Alert.alert('Address', address || url);
     });
   };
 
@@ -372,29 +391,109 @@ export const DeliveryDashboardScreen: React.FC = () => {
           </View>
         </TouchableOpacity>
 
-        {/* Essential Fields: Destination Address, Receiver Name, Receiver Contact */}
+        {/* Essential Fields: Pickup Store, Customer Destination, Payment & Receiver */}
         <View style={styles.fieldsWrap}>
+          {/* Amount & Payment Mode Pill */}
+          <View style={styles.paymentRow}>
+            <View
+              style={[
+                styles.paymentBadge,
+                String(delivery.paymentMode || 'COD').toUpperCase() === 'COD'
+                  ? styles.paymentBadgeCod
+                  : styles.paymentBadgePaid,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.paymentBadgeText,
+                  String(delivery.paymentMode || 'COD').toUpperCase() === 'COD'
+                    ? { color: '#B45309' }
+                    : { color: '#047857' },
+                ]}
+              >
+                {String(delivery.paymentMode || 'COD').toUpperCase() === 'COD'
+                  ? `💵 Collect ₹${Number(delivery.totalAmount || 0).toFixed(2)} (COD)`
+                  : `✅ Paid Online • ₹${Number(delivery.totalAmount || 0).toFixed(2)}`}
+              </Text>
+            </View>
+            {delivery.itemCount ? (
+              <Text style={styles.itemCountPill}>{delivery.itemCount} item(s)</Text>
+            ) : null}
+          </View>
+
+          {/* Store Pickup Location */}
+          <View style={styles.fieldGroup}>
+            <View style={styles.fieldLabelRow}>
+              <Building2 size={12} color="#059669" />
+              <Text style={styles.fieldLabel}>PICKUP FROM STORE</Text>
+            </View>
+            <View style={styles.addressActionBox}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.storeNameText} numberOfLines={1}>
+                  {delivery.shopName || hospital?.hospitalName || 'Store Pickup'}
+                </Text>
+                {delivery.shopAddress ? (
+                  <Text style={styles.storeSubAddress} numberOfLines={2}>
+                    {delivery.shopAddress}
+                  </Text>
+                ) : null}
+              </View>
+              {(delivery.shopAddress || delivery.shopMapUrl || delivery.shopLatitude != null) && (
+                <TouchableOpacity
+                  onPress={() =>
+                    handleOpenMaps(
+                      delivery.shopAddress || delivery.shopName,
+                      delivery.shopLatitude,
+                      delivery.shopLongitude,
+                      delivery.shopMapUrl
+                    )
+                  }
+                  style={styles.mapChipBtn}
+                >
+                  <Navigation size={12} color="#059669" />
+                  <Text style={[styles.mapChipText, { color: '#059669' }]}>Shop Map</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+
           {/* Destination Address */}
           <View style={styles.fieldGroup}>
             <View style={styles.fieldLabelRow}>
-              <MapPin size={12} color="#6366F1" />
-              <Text style={styles.fieldLabel}>DESTINATION ADDRESS</Text>
+              <MapPin size={12} color="#E11D48" />
+              <Text style={styles.fieldLabel}>DROP LOCATION (CUSTOMER ADDRESS)</Text>
             </View>
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={() => handleOpenDetail(delivery)}
-              style={styles.fieldBox}
-            >
-              <Text style={styles.addressText}>{delivery.deliveryAddress}</Text>
-            </TouchableOpacity>
+            <View style={styles.addressActionBox}>
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => handleOpenDetail(delivery)}
+                style={{ flex: 1 }}
+              >
+                <Text style={styles.addressText}>{delivery.deliveryAddress}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() =>
+                  handleOpenMaps(
+                    delivery.deliveryAddress,
+                    delivery.deliveryLatitude,
+                    delivery.deliveryLongitude,
+                    delivery.customerMapUrl
+                  )
+                }
+                style={[styles.mapChipBtn, { backgroundColor: '#EEF2FF', borderColor: '#C7D2FE' }]}
+              >
+                <Navigation size={12} color="#4F46E5" />
+                <Text style={[styles.mapChipText, { color: '#4F46E5' }]}>Navigate</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
-          {/* Receiver Name & Contact Side-by-Side */}
+          {/* Customer Name & Contact Side-by-Side */}
           <View style={styles.receiverGrid}>
             <View style={styles.receiverCol}>
               <View style={styles.fieldLabelRow}>
                 <User size={12} color="#6366F1" />
-                <Text style={styles.fieldLabel}>RECEIVER NAME</Text>
+                <Text style={styles.fieldLabel}>CUSTOMER NAME</Text>
               </View>
               <View style={styles.fieldBox}>
                 <Text style={styles.receiverNameText} numberOfLines={1}>
@@ -406,19 +505,21 @@ export const DeliveryDashboardScreen: React.FC = () => {
             <View style={styles.receiverCol}>
               <View style={styles.fieldLabelRow}>
                 <Phone size={12} color="#6366F1" />
-                <Text style={styles.fieldLabel}>RECEIVER CONTACT</Text>
+                <Text style={styles.fieldLabel}>CUSTOMER PHONE</Text>
               </View>
               <View style={styles.contactBox}>
                 <Text style={styles.contactPhoneText} numberOfLines={1}>
-                  {delivery.receiverContact}
+                  {delivery.receiverContact || 'N/A'}
                 </Text>
-                <TouchableOpacity
-                  onPress={() => handleCallReceiver(delivery.receiverContact)}
-                  style={styles.callIconBtn}
-                  accessibilityLabel="Call Receiver"
-                >
-                  <PhoneCall size={13} color="#FFFFFF" />
-                </TouchableOpacity>
+                {delivery.receiverContact ? (
+                  <TouchableOpacity
+                    onPress={() => handleCallReceiver(delivery.receiverContact)}
+                    style={styles.callIconBtn}
+                    accessibilityLabel="Call Customer"
+                  >
+                    <PhoneCall size={13} color="#FFFFFF" />
+                  </TouchableOpacity>
+                ) : null}
               </View>
             </View>
           </View>
@@ -466,7 +567,7 @@ export const DeliveryDashboardScreen: React.FC = () => {
 
                 <TouchableOpacity
                   disabled={isBusyThis}
-                  onPress={() => handleAccept(delivery.id)}
+                  onPress={() => handleAccept(delivery)}
                   style={styles.acceptBtn}
                   activeOpacity={0.85}
                 >
@@ -622,7 +723,7 @@ export const DeliveryDashboardScreen: React.FC = () => {
                   </View>
                 </View>
                 <Text style={styles.headerSubtitle}>
-                  {user?.designation || 'Delivery Person'} • {user?.departmentName || 'Hospital Logistics'}
+                  {user?.designation || 'Delivery Partner'} • {hospital?.hospitalName || 'Kadai Store Delivery'}
                 </Text>
               </View>
             </View>
@@ -632,19 +733,19 @@ export const DeliveryDashboardScreen: React.FC = () => {
           <View style={styles.sectionCard}>
             <View style={styles.profileSectionHeader}>
               <Building2 size={16} color={colors.primary} />
-              <Text style={styles.profileSectionTitle}>HOSPITAL STAFF ACCOUNT</Text>
+              <Text style={styles.profileSectionTitle}>DELIVERY PARTNER ACCOUNT</Text>
             </View>
 
             <View style={styles.profileRow}>
-              <Text style={styles.profileKey}>Hospital</Text>
+              <Text style={styles.profileKey}>Connected Store</Text>
               <Text style={styles.profileVal}>
-                {hospital?.hospitalName || user?.hospitalName || 'Upstage Hospital'}
+                {hospital?.hospitalName || user?.hospitalName || 'Kadai Store'}
               </Text>
             </View>
             <View style={styles.profileRow}>
-              <Text style={styles.profileKey}>Employee Login ID</Text>
+              <Text style={styles.profileKey}>Delivery Staff ID</Text>
               <Text style={[styles.profileVal, styles.monoVal]}>
-                {user?.employeeLoginId || user?.loginId || user?.userProfile?.loginId || 'N/A'}
+                {user?.employeeLoginId || user?.loginId || user?.staffId || 'N/A'}
               </Text>
             </View>
             <View style={styles.profileRow}>
@@ -760,7 +861,7 @@ export const DeliveryDashboardScreen: React.FC = () => {
                   </View>
                 </View>
                 <Text style={styles.headerSubtitle} numberOfLines={2}>
-                  {hospital?.hospitalName || 'Upstage Hospital'} • Live Delivery Tracking
+                  {hospital?.hospitalName || 'Kadai Store'} • Live Order &amp; Location Sync
                 </Text>
               </View>
             </View>
@@ -896,7 +997,7 @@ export const DeliveryDashboardScreen: React.FC = () => {
                   </View>
                 </View>
                 <Text style={styles.kpiValue}>{myDeliveries.length}</Text>
-                <Text style={styles.kpiSub}>All hospital trips</Text>
+                <Text style={styles.kpiSub}>All store trips</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -909,11 +1010,11 @@ export const DeliveryDashboardScreen: React.FC = () => {
                 <Text style={styles.sectionMainTitle}>
                   {navTab === 'HISTORY'
                     ? 'Completed & Past Delivery History'
-                    : 'Assigned Hospital Deliveries'}
+                    : 'Assigned Store Deliveries'}
                 </Text>
               </View>
               <Text style={styles.sectionMainSubtitle}>
-                Update sequential delivery milestones from collection to final patient delivery
+                Accept order, pick up from store, navigate to customer &amp; confirm handover
               </Text>
             </View>
 
@@ -1010,7 +1111,7 @@ export const DeliveryDashboardScreen: React.FC = () => {
             {loading ? (
               <View style={styles.emptyWrap}>
                 <ActivityIndicator size="large" color={colors.primary} />
-                <Text style={styles.emptySub}>Syncing hospital deliveries...</Text>
+                <Text style={styles.emptySub}>Syncing live store orders...</Text>
               </View>
             ) : filteredDeliveries.length === 0 ? (
               <View style={styles.emptyWrap}>
@@ -1512,6 +1613,75 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#F1F5F9',
     padding: 10,
+  },
+  paymentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  paymentBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  paymentBadgeCod: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  paymentBadgePaid: {
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+  },
+  paymentBadgeText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  itemCountPill: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  addressActionBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+    padding: 10,
+  },
+  storeNameText: {
+    fontSize: 12.5,
+    fontWeight: '800',
+    color: '#0F172A',
+  },
+  storeSubAddress: {
+    fontSize: 11,
+    color: '#64748B',
+    marginTop: 1,
+  },
+  mapChipBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#A7F3D0',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 9,
+  },
+  mapChipText: {
+    fontSize: 11,
+    fontWeight: '800',
   },
   addressText: {
     fontSize: 12.5,

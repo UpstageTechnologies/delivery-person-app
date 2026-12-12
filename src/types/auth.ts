@@ -22,6 +22,8 @@ export interface HospitalInfo {
   city?: string;
   phone?: string;
   email?: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export interface DeliveryAuthUser extends HospitalEmployeeProfile {
